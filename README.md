@@ -14,7 +14,7 @@ to the laptop's embedded controller (EC).
 Install `dkms` and the headers for your kernel, then:
 
     sudo dkms add .
-    sudo dkms install an515-kbdlight/1.2
+    sudo dkms install an515-kbdlight/1.3
     sudo modprobe an515_kbdlight
 
 It then loads by itself at boot, and DKMS rebuilds it after kernel updates.
@@ -22,14 +22,15 @@ It then loads by itself at boot, and DKMS rebuilds it after kernel updates.
 ## Remove
 
     sudo modprobe -r an515_kbdlight
-    sudo dkms remove an515-kbdlight/1.2 --all
-    sudo rm -r /usr/src/an515-kbdlight-1.2
+    sudo dkms remove an515-kbdlight/1.3 --all
+    sudo rm -r /usr/src/an515-kbdlight-1.3
 
 ## How it works
 
-The level is one byte in the EC, at offset 0x31 (`KBLK` in the DSDT), reached
-through the memory window at 0xFE0B0800 that the DSDT declares. It was found by
-comparing read-only snapshots of that window at each backlight level.
+The level is one byte in the EC, at offset 0x31 (`KBLK` in the DSDT). The driver
+uses the kernel's `ec_read()` and `ec_write()`. The byte was found by comparing
+read-only snapshots of the EC memory window at 0xFE0B0800, which the DSDT
+declares, at each backlight level.
 
 Acer's WMI function for the keyboard backlight (`SetGamingKBBacklight`) accepts
 and stores values on this machine, but the light does not change. It also sets

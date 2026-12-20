@@ -2,49 +2,55 @@
 /*
  * Keyboard backlight LED device for the Acer Nitro AN515-56 with the
  * single-colour keyboard. The level (0-4) is the EC byte at 0x31 (KBLK in the
- * DSDT), reached through the memory window that the DSDT declares.
+ * DSDT).
  *
  * The keyboard's own backlight keys change that byte without telling the OS,
  * so it is polled and changes are reported through brightness_hw_changed.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/acpi.h>
 #include <linux/dmi.h>
 #include <linux/err.h>
-#include <linux/io.h>
 #include <linux/leds.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
-#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 
-#define EC_WINDOW	0xFE0B0800
 #define EC_KBLK		0x31
 #define KBLK_MAX	4
 #define POLL_MS		500
 
 static struct platform_device *pdev;
-static void __iomem *kblk;
 static u8 last_level;
-static DEFINE_SPINLOCK(kblk_lock);	/* protects the EC byte and last_level */
+static DEFINE_MUTEX(kblk_lock);	/* protects the EC byte and last_level */
 
 static void kbdlight_poll(struct work_struct *work);
 static DECLARE_DEFERRABLE_WORK(poll_work, kbdlight_poll);
 
 static enum led_brightness kbdlight_get(struct led_classdev *cdev)
 {
-	return min_t(u8, readb(kblk), KBLK_MAX);
+	u8 level;
+	int ret;
+
+	ret = ec_read(EC_KBLK, &level);
+	if (ret)
+		return ret;
+	return min_t(u8, level, KBLK_MAX);
 }
 
-static void kbdlight_set(struct led_classdev *cdev, enum led_brightness value)
+static int kbdlight_set(struct led_classdev *cdev, enum led_brightness value)
 {
 	u8 level = min_t(unsigned int, value, KBLK_MAX);
-	unsigned long flags;
+	int ret;
 
-	spin_lock_irqsave(&kblk_lock, flags);
-	writeb(level, kblk);
-	last_level = level;
-	spin_unlock_irqrestore(&kblk_lock, flags);
+	mutex_lock(&kblk_lock);
+	ret = ec_write(EC_KBLK, level);
+	if (!ret)
+		last_level = level;
+	mutex_unlock(&kblk_lock);
+	return ret;
 }
 
 static struct led_classdev kbdlight_led = {
@@ -52,7 +58,7 @@ static struct led_classdev kbdlight_led = {
 	.max_brightness = KBLK_MAX,
 	.flags = LED_BRIGHT_HW_CHANGED,
 	.brightness_get = kbdlight_get,
-	.brightness_set = kbdlight_set,
+	.brightness_set_blocking = kbdlight_set,
 };
 
 static void kbdlight_schedule(void)
@@ -63,16 +69,15 @@ static void kbdlight_schedule(void)
 
 static void kbdlight_poll(struct work_struct *work)
 {
-	unsigned long flags;
 	bool changed;
 	u8 level;
 
-	spin_lock_irqsave(&kblk_lock, flags);
-	level = readb(kblk);
-	changed = level <= KBLK_MAX && level != last_level;
+	mutex_lock(&kblk_lock);
+	changed = !ec_read(EC_KBLK, &level) && level <= KBLK_MAX &&
+		  level != last_level;
 	if (changed)
 		last_level = level;
-	spin_unlock_irqrestore(&kblk_lock, flags);
+	mutex_unlock(&kblk_lock);
 
 	if (changed)
 		led_classdev_notify_brightness_hw_changed(&kbdlight_led, level);
@@ -99,56 +104,48 @@ static int __init kbdlight_init(void)
 	if (!dmi_check_system(kbdlight_dmi))
 		return -ENODEV;
 
-	kblk = ioremap(EC_WINDOW + EC_KBLK, 1);
-	if (!kblk)
-		return -ENOMEM;
-
-	level = readb(kblk);
+	ret = ec_read(EC_KBLK, &level);
+	if (ret)
+		return ret;
 	if (level > KBLK_MAX) {
 		pr_err("unexpected level 0x%02x\n", level);
-		ret = -ENODEV;
-		goto unmap;
+		return -ENODEV;
 	}
 	last_level = level;
 
 	/* systemd only saves and restores the level if the LED has a parent */
 	pdev = platform_device_register_simple("an515-kbdlight",
 					       PLATFORM_DEVID_NONE, NULL, 0);
-	if (IS_ERR(pdev)) {
-		ret = PTR_ERR(pdev);
-		goto unmap;
-	}
+	if (IS_ERR(pdev))
+		return PTR_ERR(pdev);
 
 	ret = led_classdev_register(&pdev->dev, &kbdlight_led);
-	if (ret)
-		goto unregister;
+	if (ret) {
+		platform_device_unregister(pdev);
+		return ret;
+	}
 
 	kbdlight_schedule();
 	return 0;
-
-unregister:
-	platform_device_unregister(pdev);
-unmap:
-	iounmap(kblk);
-	return ret;
 }
 
 static void __exit kbdlight_exit(void)
 {
+	int ret;
 	u8 level;
 
 	cancel_delayed_work_sync(&poll_work);
 
 	/* Unregistering switches the LED off, so put the level back */
-	level = readb(kblk);
+	ret = ec_read(EC_KBLK, &level);
 	led_classdev_unregister(&kbdlight_led);
-	writeb(min_t(u8, level, KBLK_MAX), kblk);
+	if (!ret && level <= KBLK_MAX)
+		ec_write(EC_KBLK, level);
 	platform_device_unregister(pdev);
-	iounmap(kblk);
 }
 
 module_init(kbdlight_init);
 module_exit(kbdlight_exit);
 MODULE_DESCRIPTION("Acer Nitro AN515-56 keyboard backlight");
 MODULE_LICENSE("GPL");
-MODULE_VERSION("1.2");
+MODULE_VERSION("1.3");
