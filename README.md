@@ -14,7 +14,7 @@ to the laptop's embedded controller (EC).
 Install `dkms` and the headers for your kernel, then:
 
     sudo dkms add .
-    sudo dkms install an515-kbdlight/1.0
+    sudo dkms install an515-kbdlight/1.2
     sudo modprobe an515_kbdlight
 
 It then loads by itself at boot, and DKMS rebuilds it after kernel updates.
@@ -22,8 +22,8 @@ It then loads by itself at boot, and DKMS rebuilds it after kernel updates.
 ## Remove
 
     sudo modprobe -r an515_kbdlight
-    sudo dkms remove an515-kbdlight/1.0 --all
-    sudo rm -r /usr/src/an515-kbdlight-1.0
+    sudo dkms remove an515-kbdlight/1.2 --all
+    sudo rm -r /usr/src/an515-kbdlight-1.2
 
 ## How it works
 
@@ -39,8 +39,8 @@ not use that function.
 
 ## Known limits
 
-- Changing the level with the keyboard's own keys is not reported to the
-  desktop, so a slider may show an old value.
+- The keyboard's own backlight keys send no event, so the driver checks the
+  level about twice a second. A slider can lag slightly behind the keys.
 - The RGB version of the keyboard has not been tested.
 
 ## License
